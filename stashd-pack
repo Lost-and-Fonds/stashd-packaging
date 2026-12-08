@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'Usage: stashd-pack ROOT {linux-amd64|linux-arm64} OCI_LAYOUT\n'
+}
+
+fail() {
+  printf 'stashd-pack: %s\n' "$1" >&2
+  exit 1
+}
+
+if [[ $# == 1 && $1 == --help ]]; then
+  usage
+  exit 0
+fi
+if [[ $# != 3 ]]; then
+  usage >&2
+  exit 2
+fi
+
+root=$(realpath -e -- "$1") || fail 'the staged root does not exist'
+[[ -d "$root" && "$root" != / ]] || fail 'expected a staged package directory'
+platform=$2
+case "$platform" in
+  linux-amd64|linux-arm64) ;;
+  *) fail "unsupported platform: $platform" ;;
+esac
+
+# Resolve the parent, not the leaf: a dangling output symlink also counts as existing.
+parent=$(realpath -e -- "$(dirname -- "$3")") || fail 'the output parent does not exist'
+output="$parent/$(basename -- "$3")"
+[[ -d "$parent" ]] || fail 'the output parent is not a directory'
+[[ "$output" != "$root" && "$output" != "$root/"* ]] || fail 'the output must be outside the staged root'
+[[ ! -e "$output" && ! -L "$output" ]] || fail "output already exists: $output"
+
+umoci=${STASHD_UMOCI_BINARY:-umoci}
+oras=${STASHD_ORAS_BINARY:-oras}
+command -v -- "$umoci" >/dev/null || fail 'umoci is required'
+command -v -- "$oras" >/dev/null || fail 'ORAS is required'
+
+# Create the layout beside its destination so the final rename stays on one filesystem.
+scratch=$(mktemp -d -- "$parent/.stashd-pack.XXXXXXXX")
+# The staged copy can contain read-only directories. Fix permissions only in scratch.
+trap 'chmod -R u+rwX -- "$scratch"; rm -rf -- "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+image="$scratch/layout:stashd"
+bundle="$scratch/bundle"
+
+"$umoci" init --layout "$scratch/layout" >&2
+"$umoci" new --image "$image" >&2
+"$umoci" unpack --rootless --image "$image" "$bundle" >&2
+cp -a -- "$root/." "$bundle/rootfs/"
+
+rootfs="$bundle/rootfs"
+[[ -f "$rootfs/stashd-plugin.json" || -f "$rootfs/stashd-plugin/plugin.json" ]] ||
+  fail 'the staged tree has neither a canonical nor a legacy package manifest'
+unexpected=$(find "$rootfs" \( -name .git -o -name .env -o -name '*.key' \
+  -o \( ! -type f ! -type d ! -type l \) \) -print -quit)
+[[ -z "$unexpected" ]] || fail "unexpected file in the staged tree: ${unexpected#"$rootfs/"}"
+
+SOURCE_DATE_EPOCH=0 "$umoci" repack --image "$image" --compress gzip "$bundle" >&2
+SOURCE_DATE_EPOCH=0 "$umoci" config --image "$image" --platform.os linux \
+  --platform.arch "${platform#linux-}" --config.label "io.stashd.plugin.platform=$platform" \
+  --created 1970-01-01T00:00:00Z >&2
+digest=$("$oras" resolve --oci-layout "$image")
+[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'ORAS did not resolve a SHA-256 manifest digest'
+
+mv -T --no-clobber -- "$scratch/layout" "$output"
+[[ ! -e "$scratch/layout" ]] || fail "output already exists: $output"
+printf '%s\n' "$digest"
