@@ -41,9 +41,14 @@ under the provider's control before a release depends on it. Record both the
 download and extracted executable hashes, platform, origin and licence.
 For a rebuilt helper, retain pinned source, dependent sources, patches,
 recipe, toolchain identities and any required notices or corresponding
-source alongside the release. A rolling upstream URL, cache, or
-short-retention CI artifact is not a preservation copy. Exercise a fresh
-build from the preserved inputs before switching release workflows.
+source alongside the release. For any helper with a corresponding-source
+obligation, publish the complete applicable source for the shipped
+binaries, including dependencies, modifications and scripts needed to
+build them. Put the exact, checksum-pinned source location and applicable
+licence notices in the plugin artifact as well as the release notes. A
+rolling upstream URL, cache, or short-retention CI artifact is not a
+preservation copy. Exercise a fresh build from the preserved inputs
+before switching release workflows.
 
 `tests/smoke.sh` checks a native-shaped package round trip, repeatable
 manifest digests, and rejection of an existing output or an unstageable tree.
